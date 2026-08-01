@@ -1,19 +1,22 @@
-// Receiver: camera → WASM QR decode in workers → fountain decoder → file.
-//
-// Field lessons baked in:
-// - iOS treats `frameRate: {ideal: 60}` as a suggestion and delivers 30.
-//   Demand `exact` first (it works at 1280-wide), fall back to `ideal`.
-// - requestVideoFrameCallback chains survive a stopped stream and resume on
-//   the next one — a generation counter prevents zombie capture loops.
-// - Progress must track frames COLLECTED: LT peeling back-loads its solve
-//   cascade, so blocks-solved looks stalled and then teleports to done.
+// Receiver: camera -> QR/WASM workers -> CRC-checked V2 frames -> fountain
+// decoder -> SHA-256 verified file container -> explicit local save.
 
+import { parseFileContainer, verifySha256, type DecodedFile } from "../shared/container";
 import { LTDecoder } from "../shared/fountain";
-import { fnv1a, parseFrame } from "../shared/protocol";
+import {
+  parseFrame,
+  sameStreamDescriptor,
+  transferSeed,
+  type FrameHeader,
+} from "../shared/protocol";
+import { decodeWorkerUrl, prepareOfflineReceiver } from "./offline";
 
-const OVERHEAD_EST = 1.18; // expected frames ≈ K × this (robust-soliton ε)
+const OVERHEAD_EST = 1.18;
 
 const startBtn = document.getElementById("start") as HTMLButtonElement;
+const cancelBtn = document.getElementById("cancel") as HTMLButtonElement;
+const switchBtn = document.getElementById("switch-stream") as HTMLButtonElement;
+const offlineStatus = document.getElementById("offline-status")!;
 const video = document.getElementById("video") as HTMLVideoElement;
 const preview = document.getElementById("preview")!;
 const stats = document.getElementById("stats")!;
@@ -26,10 +29,15 @@ const metric = (id: string) => document.getElementById(id)!;
 
 let stream: MediaStream | null = null;
 let decoder: LTDecoder | null = null;
-let sessionId = 0;
+let descriptor: FrameHeader | null = null;
 let startTs = 0;
 let captureGen = 0;
 let done = false;
+let verifying = false;
+let foreignFrames = 0;
+let resultUrl: string | null = null;
+let candidateDescriptor: FrameHeader | null = null;
+let candidateHits = 0;
 
 const workers: Worker[] = [];
 const busy: boolean[] = [];
@@ -37,21 +45,46 @@ const captureTimes: number[] = [];
 const decodeTimes: number[] = [];
 
 startBtn.onclick = () => void start();
+cancelBtn.onclick = () => window.location.reload();
+switchBtn.onclick = () => {
+  if (!candidateDescriptor || verifying) return;
+  lockStream(candidateDescriptor);
+  stats.textContent = message(
+    "已切换到新传输，请保持新二维码完整可见。",
+    "Switched to the new transfer — keep its QR code fully in view.",
+  );
+};
+void prepareOfflineReceiver(offlineStatus);
+window.addEventListener("beforeunload", () => {
+  if (resultUrl) URL.revokeObjectURL(resultUrl);
+});
 
-async function start() {
+function message(chinese: string, english: string): string {
+  return navigator.language.toLowerCase().startsWith("zh") ? chinese : english;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${(bytes / 1024 / 1024).toFixed(2)} MiB`;
+}
+
+async function start(): Promise<void> {
   if (!navigator.mediaDevices?.getUserMedia) {
-    // On insecure origins the API doesn't exist AT ALL — this is the plain-
-    // http-over-LAN case. localhost is exempt; other hosts need https.
-    stats.textContent =
-      "✗ camera needs a secure context — this page must be served over " +
-      "https to use the camera from another device (npm run dev:https).";
+    stats.classList.add("error");
+    stats.textContent = message(
+      "摄像头访问需要可信的 HTTPS 页面（localhost 也可用）。",
+      "Camera access requires a trusted HTTPS page (localhost is also allowed).",
+    );
     return;
   }
   const captureWidth = Number((document.getElementById("cfg-width") as HTMLSelectElement).value);
   const captureFps = Number((document.getElementById("cfg-capfps") as HTMLSelectElement).value);
   const workerCount = Number((document.getElementById("cfg-workers") as HTMLSelectElement).value);
+  stats.classList.remove("error");
   settings.style.display = "none";
   startBtn.style.display = "none";
+  cancelBtn.style.display = "inline-block";
   preview.style.display = "block";
   metricsEl.style.display = "grid";
   const base: MediaTrackConstraints = {
@@ -71,121 +104,214 @@ async function start() {
         video: { ...base, frameRate: { ideal: captureFps } },
       });
     }
-  } catch (err) {
-    stats.textContent = `✗ camera: ${err instanceof Error ? err.message : String(err)}`;
+  } catch (error) {
+    stats.classList.add("error");
+    stats.textContent = `${message("摄像头错误", "Camera error")}: ${
+      error instanceof Error ? error.message : String(error)
+    }`;
+    settings.style.display = "block";
+    startBtn.style.display = "inline-block";
+    cancelBtn.style.display = "none";
+    preview.style.display = "none";
+    metricsEl.style.display = "none";
     return;
   }
   video.srcObject = stream;
   await video.play().catch(() => undefined);
-  stats.textContent = `camera ${stream.getVideoTracks()[0]?.getSettings().width}×${stream.getVideoTracks()[0]?.getSettings().height}@${stream.getVideoTracks()[0]?.getSettings().frameRate} — searching for a stream…`;
+  const cameraSettings = stream.getVideoTracks()[0]?.getSettings();
+  stats.textContent =
+    `${message("摄像头", "Camera")} ${cameraSettings?.width}×${cameraSettings?.height}@${cameraSettings?.frameRate} — ` +
+    message("正在搜索 Decimen V2 传输…", "searching for a Decimen V2 stream…");
 
   for (let i = 0; i < workerCount; i++) {
-    const w = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
+    const worker = new Worker(decodeWorkerUrl, { type: "module" });
     const slot = i;
-    w.onmessage = (e: MessageEvent) => {
-      const { id, bytes } = e.data as { id: number; bytes: Uint8Array | null };
-      if (id === -1) return; // warm-up
+    worker.onmessage = (event: MessageEvent) => {
+      const { id, bytes } = event.data as { id: number; bytes: Uint8Array | null };
+      if (id === -1) return;
       busy[slot] = false;
-      if (bytes) onDecoded(bytes);
+      if (bytes) void onDecoded(bytes);
     };
-    workers.push(w);
+    workers.push(worker);
     busy.push(false);
   }
 
   captureGen++;
   scheduleFrame(captureGen);
-  setInterval(updateStats, 500);
+  window.setInterval(updateStats, 500);
   try {
     await (navigator as Navigator & { wakeLock?: { request(t: "screen"): Promise<unknown> } })
       .wakeLock?.request("screen");
   } catch {
-    /* fine */
+    // The transfer still works without wake lock.
   }
 }
 
-type VideoRVFC = HTMLVideoElement & { requestVideoFrameCallback?: (cb: () => void) => number };
+type VideoRVFC = HTMLVideoElement & { requestVideoFrameCallback?: (callback: () => void) => number };
 
-function scheduleFrame(gen: number) {
+function scheduleFrame(gen: number): void {
   if (done || gen !== captureGen) return;
-  const v = video as VideoRVFC;
+  const currentVideo = video as VideoRVFC;
   const next = () => {
     if (done || gen !== captureGen) return;
     captureFrame();
     scheduleFrame(gen);
   };
-  if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(next);
+  if (currentVideo.requestVideoFrameCallback) currentVideo.requestVideoFrameCallback(next);
   else requestAnimationFrame(next);
 }
 
 const grab = document.createElement("canvas");
 let frameId = 0;
 
-function captureFrame() {
-  const vw = video.videoWidth;
-  const vh = video.videoHeight;
-  if (!vw || !vh) return;
+function captureFrame(): void {
+  const width = video.videoWidth;
+  const height = video.videoHeight;
+  if (!width || !height) return;
   captureTimes.push(performance.now());
   const slot = busy.indexOf(false);
-  if (slot === -1) return; // all workers busy — drop the frame, no harm done
-  if (grab.width !== vw || grab.height !== vh) {
-    grab.width = vw;
-    grab.height = vh;
+  if (slot === -1) return;
+  if (grab.width !== width || grab.height !== height) {
+    grab.width = width;
+    grab.height = height;
   }
   const ctx = grab.getContext("2d", { willReadFrequently: true })!;
   ctx.drawImage(video, 0, 0);
-  const img = ctx.getImageData(0, 0, vw, vh);
+  const image = ctx.getImageData(0, 0, width, height);
   busy[slot] = true;
-  workers[slot]!.postMessage({ id: frameId++, buf: img.data.buffer, w: vw, h: vh }, [
-    img.data.buffer,
-  ]);
+  workers[slot]!.postMessage(
+    { id: frameId++, buf: image.data.buffer, w: width, h: height },
+    [image.data.buffer],
+  );
 }
 
-function onDecoded(bytes: Uint8Array) {
+async function onDecoded(bytes: Uint8Array): Promise<void> {
   decodeTimes.push(performance.now());
   const parsed = parseFrame(bytes);
-  if (!parsed || done) return;
+  if (!parsed || done || verifying) return;
   const { header, block } = parsed;
-  if (!decoder || sessionId !== header.sessionId) {
-    decoder = new LTDecoder(header.k, header.blockLen, header.sessionId, header.totalLen);
-    sessionId = header.sessionId;
-    startTs = performance.now();
-    progressEl.style.display = "block";
+  if (!descriptor) {
+    lockStream(header);
+    stats.textContent = message(
+      `已锁定 ${formatBytes(header.totalLen)} 的传输，请保持二维码完整可见。`,
+      `Locked to a ${formatBytes(header.totalLen)} transfer — keep the QR code in view.`,
+    );
+  } else if (!sameStreamDescriptor(descriptor, header)) {
+    foreignFrames++;
+    if (candidateDescriptor && sameStreamDescriptor(candidateDescriptor, header)) candidateHits++;
+    else {
+      candidateDescriptor = header;
+      candidateHits = 1;
+    }
+    if (candidateHits >= 3) switchBtn.style.display = "inline-block";
+    return;
   }
-  decoder.addFrame(header.seq, block);
-  const progress = Math.min(0.99, decoder.framesNew / (decoder.k * OVERHEAD_EST));
-  bar.style.width = `${(progress * 100).toFixed(1)}%`;
 
-  if (decoder.isComplete) {
-    const payload = decoder.assemble()!;
-    const seconds = (performance.now() - startTs) / 1000;
-    const ok = fnv1a(payload) === header.payloadFnv;
-    finish(payload, ok, seconds, header.totalLen);
+  const activeDecoder = decoder;
+  const activeDescriptor = descriptor;
+  if (!activeDecoder || !activeDescriptor) return;
+  activeDecoder.addFrame(header.seq, block);
+  const progress = Math.min(0.99, activeDecoder.framesNew / (activeDecoder.k * OVERHEAD_EST));
+  bar.style.width = `${(progress * 100).toFixed(1)}%`;
+  if (!activeDecoder.isComplete) return;
+
+  verifying = true;
+  switchBtn.style.display = "none";
+  stats.textContent = message("正在重建并校验 SHA-256…", "Reconstructing and verifying SHA-256…");
+  const container = activeDecoder.assemble()!;
+  if (!(await verifySha256(container, activeDescriptor.containerSha256))) {
+    decoder = new LTDecoder(
+      activeDescriptor.k,
+      activeDescriptor.blockLen,
+      transferSeed(activeDescriptor.transferId),
+      activeDescriptor.totalLen,
+    );
+    startTs = performance.now();
+    verifying = false;
+    bar.style.width = "0%";
+    stats.classList.add("error");
+    stats.textContent = message(
+      "完整性校验失败。已丢弃异常方程，正在重新扫描同一传输…",
+      "Integrity check failed. Bad equations were discarded; scanning the same stream again…",
+    );
+    return;
   }
+  const file = parseFileContainer(container);
+  if (!file) {
+    done = true;
+    stopCapture();
+    stats.classList.add("error");
+    stats.textContent = message(
+      "传输哈希正确，但文件容器格式不受支持。",
+      "The stream hash is valid, but its file container is not supported.",
+    );
+    return;
+  }
+  finish(file, (performance.now() - startTs) / 1000);
 }
 
-function finish(payload: Uint8Array, hashOk: boolean, seconds: number, totalLen: number) {
-  done = true;
+function lockStream(header: FrameHeader): void {
+  descriptor = header;
+  decoder = new LTDecoder(header.k, header.blockLen, transferSeed(header.transferId), header.totalLen);
+  startTs = performance.now();
+  verifying = false;
+  candidateDescriptor = null;
+  candidateHits = 0;
+  foreignFrames = 0;
+  switchBtn.style.display = "none";
+  progressEl.style.display = "block";
+  bar.style.width = "0%";
+  stats.classList.remove("error");
+}
+
+function stopCapture(): void {
   captureGen++;
-  stream?.getTracks().forEach((t) => t.stop());
+  stream?.getTracks().forEach((track) => track.stop());
   preview.style.display = "none";
+  switchBtn.style.display = "none";
+  for (const worker of workers) worker.terminate();
+}
+
+function finish(file: DecodedFile, seconds: number): void {
+  done = true;
+  stopCapture();
   bar.style.width = "100%";
-  const kb = Math.round(totalLen / 1024);
-  const rate = (totalLen / 1024 / seconds).toFixed(1);
-  stats.textContent = `${kb} KB in ${seconds.toFixed(1)} s · ${rate} KB/s · hash ${hashOk ? "verified ✓" : "MISMATCH ✗"}`;
+  stats.classList.remove("error");
+  const rate = file.bytes.length / 1024 / Math.max(0.001, seconds);
+  stats.textContent =
+    `${formatBytes(file.bytes.length)} / ${seconds.toFixed(1)} s · ${rate.toFixed(1)} KiB/s · ` +
+    message("SHA-256 已校验", "SHA-256 verified");
+
+  const blob = new Blob([file.bytes as BlobPart], { type: file.metadata.type });
+  resultUrl = URL.createObjectURL(blob);
   const heading = document.createElement("div");
   heading.className = "done";
-  heading.textContent = "Transfer Complete!";
-  const img = document.createElement("img");
-  img.className = "received";
-  img.src = URL.createObjectURL(new Blob([payload as BlobPart], { type: "image/png" }));
-  result.append(heading, img);
+  heading.textContent = message("传输完成", "Transfer complete");
+  const details = document.createElement("div");
+  details.className = "file-result";
+  details.textContent = `${file.metadata.name} · ${formatBytes(file.metadata.size)} · ${file.metadata.type}`;
+  const download = document.createElement("a");
+  download.className = "download-button";
+  download.href = resultUrl;
+  download.download = file.metadata.name;
+  download.textContent = message("保存文件", "Save file");
+  result.replaceChildren(heading, details, download);
+
+  if (file.metadata.type.startsWith("image/") && file.bytes.length <= 10 * 1024 * 1024) {
+    const image = document.createElement("img");
+    image.className = "received";
+    image.src = resultUrl;
+    image.alt = file.metadata.name;
+    result.append(image);
+  }
+  cancelBtn.textContent = message("扫描另一个文件", "Scan another file");
 }
 
-function updateStats() {
+function updateStats(): void {
   if (done) return;
   const now = performance.now();
-  const prune = (a: number[]) => {
-    while (a.length > 0 && a[0]! < now - 2000) a.shift();
+  const prune = (values: number[]) => {
+    while (values.length > 0 && values[0]! < now - 2000) values.shift();
   };
   prune(captureTimes);
   prune(decodeTimes);
@@ -193,11 +319,12 @@ function updateStats() {
   metric("m-dec").textContent = (decodeTimes.length / 2).toFixed(1);
   if (!decoder) return;
   const elapsed = (now - startTs) / 1000;
-  const kbs = (decoder.framesNew * decoder.blockLen) / OVERHEAD_EST / 1024 / Math.max(0.1, elapsed);
-  metric("m-rate").textContent = `${kbs.toFixed(1)} KB/s`;
+  const rate = (decoder.framesNew * decoder.blockLen) / OVERHEAD_EST / 1024 / Math.max(0.1, elapsed);
+  metric("m-rate").textContent = `${rate.toFixed(1)} KiB/s`;
   metric("m-time").textContent = `${elapsed.toFixed(0)} s`;
   metric("m-frames").textContent = `${decoder.framesNew}/${decoder.framesDup}`;
   metric("m-k").textContent = String(decoder.k);
   metric("m-block").textContent = `${decoder.blockLen} B`;
-  metric("m-payload").textContent = `${Math.round(decoder.totalLen / 1024)} KB`;
+  metric("m-payload").textContent = formatBytes(decoder.totalLen);
+  metric("m-other").textContent = String(foreignFrames);
 }

@@ -7,9 +7,14 @@ import { resolve } from "node:path";
 // gets no camera on plain http (browser rule, localhost-only exemption).
 // The generated cert is self-signed: tap through the warning once on the
 // phone and the page is still a secure context, so the camera works.
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   base: "./",
-  plugins: [basicSsl()],
+  // Keep the receiver service worker at /receive/sw.js so its default scope
+  // includes the receiver page. Hashed assets under /assets cannot do that.
+  publicDir: "static",
+  // The browser-test mode is only for local layout automation. The real
+  // receiver remains HTTPS by default because camera APIs require it.
+  plugins: mode === "browser-test" ? [] : [basicSsl()],
   build: {
     rollupOptions: {
       input: {
@@ -20,4 +25,4 @@ export default defineConfig({
     },
   },
   server: { host: true },
-});
+}));

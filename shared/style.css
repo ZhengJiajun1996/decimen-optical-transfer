@@ -47,6 +47,39 @@ button {
   font-weight: 700;
   cursor: pointer;
 }
+button.secondary {
+  color: #ede5d4;
+  background: #2e2718;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+.file-picker {
+  width: min(92vw, 640px);
+  border: 2px dashed #5a4930;
+  border-radius: 12px;
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+  transition: border-color 0.15s, background 0.15s;
+}
+.file-picker.dragging {
+  border-color: #ffb257;
+  background: #1b1712;
+}
+.hint.error,
+.error {
+  color: #ef7d70;
+}
+.hint.ok {
+  color: #7dc98f;
+}
 .stage {
   background: #fff;
   padding: 20px;
@@ -83,6 +116,28 @@ button {
   color: #7dc98f;
   font-size: 22px;
   font-weight: 700;
+}
+.result {
+  width: min(92vw, 640px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  text-align: center;
+}
+.file-result {
+  color: #9a8f76;
+  overflow-wrap: anywhere;
+}
+.download-button {
+  display: inline-block;
+  color: #121009;
+  background: #7dc98f;
+  border-radius: 8px;
+  padding: 14px 36px;
+  font-size: 18px;
+  font-weight: 700;
+  text-decoration: none;
 }
 img.received {
   max-width: min(92vw, 640px);
@@ -125,6 +180,10 @@ details.settings input[type="range"] {
   border: 1px solid #2e2718;
   border-radius: 6px;
   padding: 5px 8px;
+}
+.settings-note {
+  text-align: left;
+  padding-top: 8px;
 }
 .metrics {
   display: grid;
