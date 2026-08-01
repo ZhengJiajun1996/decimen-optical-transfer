@@ -68,15 +68,15 @@ function solitonCdf(k: number): Float64Array {
   return cdf;
 }
 
-function frameSeed(sessionId: number, seq: number): number {
-  let h = (Math.imul(sessionId + 1, 0x9e3779b1) ^ (seq + 0x85ebca6b)) | 0;
+function frameSeed(streamSeed: number, seq: number): number {
+  let h = (Math.imul(streamSeed + 1, 0x9e3779b1) ^ (seq + 0x85ebca6b)) | 0;
   h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
   return (h ^ (h >>> 16)) | 0;
 }
 
 /** The block indices XORed into frame `seq` — identical on both ends. */
-function frameIndices(k: number, cdf: Float64Array, sessionId: number, seq: number): number[] {
-  const rnd = splitmix32(frameSeed(sessionId, seq));
+function frameIndices(k: number, cdf: Float64Array, streamSeed: number, seq: number): number[] {
+  const rnd = splitmix32(frameSeed(streamSeed, seq));
   // inverse-CDF sample the degree
   const u = rnd() * 2 ** -32;
   let lo = 0;
@@ -119,7 +119,7 @@ export class LTEncoder {
   constructor(
     payload: Uint8Array,
     readonly blockLen: number,
-    readonly sessionId: number,
+    readonly streamSeed: number,
   ) {
     this.k = Math.max(1, Math.ceil(payload.length / blockLen));
     this.words = Math.ceil(blockLen / 4);
@@ -133,7 +133,7 @@ export class LTEncoder {
   }
 
   encode(seq: number): Uint8Array {
-    const idx = frameIndices(this.k, this.cdf, this.sessionId, seq);
+    const idx = frameIndices(this.k, this.cdf, this.streamSeed, seq);
     const out = new Uint32Array(this.words);
     for (const b of idx) {
       const off = b * this.words;
@@ -161,7 +161,7 @@ export class LTDecoder {
   constructor(
     readonly k: number,
     readonly blockLen: number,
-    readonly sessionId: number,
+    readonly streamSeed: number,
     readonly totalLen: number,
   ) {
     this.words = Math.ceil(blockLen / 4);
@@ -182,7 +182,7 @@ export class LTDecoder {
     this.framesNew++;
     if (this.isComplete) return;
 
-    const idx = new Set(frameIndices(this.k, this.cdf, this.sessionId, seq));
+    const idx = new Set(frameIndices(this.k, this.cdf, this.streamSeed, seq));
     const words = new Uint32Array(this.words);
     new Uint8Array(words.buffer).set(block.subarray(0, this.blockLen));
     for (const b of [...idx]) {

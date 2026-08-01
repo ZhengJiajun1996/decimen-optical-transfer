@@ -1,19 +1,23 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
     <meta
       name="viewport"
       content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no"
     />
-    <title>Optical Transfer — receive</title>
+    <title>Decimen Optical Transfer — Receive</title>
+    <meta name="theme-color" content="#121009" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="../shared/style.css" />
   </head>
   <body>
-    <h1>DECIMEN <small>— Fountain QR File Transfer</small></h1>
-    <div class="hint" id="stats">point the camera at the sender's code</div>
+    <h1>DECIMEN <small>— 通过光接收文件 / Receive a file from light</small></h1>
+    <div class="hint" id="offline-status">正在准备离线接收 / Preparing offline receiver…</div>
+    <div class="hint" id="stats">点击开始扫描 / Tap Start scan，然后将后置摄像头对准发送端二维码。</div>
     <details class="settings" id="settings">
-      <summary>Settings</summary>
+      <summary>摄像头设置 / Camera settings</summary>
       <div class="row">
         <label>
           capture width
@@ -39,13 +43,13 @@
           </select>
         </label>
       </div>
-      <div class="hint" style="text-align: left; padding-top: 8px">
-        Set before starting the camera. 1280-wide is the widest mode iOS runs
-        at a true 60 fps; the fps request is demanded with `exact` first
-        because `ideal: 60` silently delivers 30.
-      </div>
+      <div class="hint settings-note">1280 宽度通常兼顾识别细节与帧率 / 1280-wide usually balances detail and frame rate.</div>
     </details>
-    <button id="start">Start camera</button>
+    <div class="actions">
+      <button id="start" type="button">开始扫描 / Start scan</button>
+      <button id="switch-stream" class="secondary" type="button" style="display: none">切换到新传输 / Switch stream</button>
+      <button id="cancel" class="secondary" type="button" style="display: none">取消 / Cancel</button>
+    </div>
     <div class="metrics" id="metrics" style="display: none">
       <div class="metric"><div class="k">capture fps</div><div class="v" id="m-cap">—</div></div>
       <div class="metric"><div class="k">decode fps</div><div class="v amber" id="m-dec">—</div></div>
@@ -54,13 +58,14 @@
       <div class="metric"><div class="k">frames new/dup</div><div class="v" id="m-frames">—</div></div>
       <div class="metric"><div class="k">blocks K</div><div class="v" id="m-k">—</div></div>
       <div class="metric"><div class="k">block len</div><div class="v" id="m-block">—</div></div>
-      <div class="metric"><div class="k">payload</div><div class="v" id="m-payload">—</div></div>
+      <div class="metric"><div class="k">container</div><div class="v" id="m-payload">—</div></div>
+      <div class="metric"><div class="k">other streams</div><div class="v" id="m-other">0</div></div>
     </div>
     <div class="preview" id="preview" style="display: none">
       <video id="video" muted playsinline></video>
     </div>
     <div class="progress" id="progress" style="display: none"><div id="bar"></div></div>
-    <div id="result"></div>
+    <div class="result" id="result"></div>
     <script type="module" src="./main.ts"></script>
   </body>
 </html>

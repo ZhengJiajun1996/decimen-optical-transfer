@@ -1,0 +1,2 @@
+Decimen optical transfer integration sample.
+动态二维码文件传输测试。

@@ -1,134 +1,157 @@
-# Decimen Optical Transfer: fountain-coded QR file transfer
+# Decimen Optical Transfer
 
-Send a file between two devices using nothing but a **screen and a camera**.
-One page displays the file as an endless stream of animated QR codes; another
-device points its camera at it and reconstructs the file. **No network path
-between the devices, no app, no pairing, no permissions beyond the camera.**
-The payload travels as light.
+Decimen transfers a local file from a screen to a camera as an endless stream
+of fountain-coded animated QR frames. The sender and receiver do not need a
+network path, pairing, or a back-channel.
 
-This is a minimal proof of concept extracted from a larger
-experiment that reached **128 KB/s phone-to-phone** with denser frames,
-multi-code grids, and an error-corrected color channel. This PoC keeps only
-the essential trick and transmits a 512 KB image (or a 2 MB one, selectable
-in the sender's settings) at a comfortable rate.
+This repository now contains a usable browser MVP:
 
-<p align="center">
-  <img src="docs/receiving.jpg" width="420"
-       alt="Phone receiving a 2 MB image over light: 129.2 KB/s goodput, decoding the sender's animated QR code" />
-</p>
-<p align="center"><em>Mid-transfer: a phone pulling a 2 MB image out of the air at 129 KB/s.</em></p>
+- a generic file sender with file picker and drag/drop;
+- a mobile web receiver that restores the original filename and MIME type;
+- protocol V2 with a random 128-bit transfer ID, per-frame CRC32C, whole-file
+  container SHA-256, and strict allocation limits;
+- an offline Chrome/Edge Manifest V3 sender extension with no permissions;
+- an installable receiver PWA that explicitly caches its page, QR worker, and
+  ZXing WASM decoder for later offline use;
+- deterministic protocol tests covering loss, reordering, duplicates, and
+  corrupted frames, plus a real QR-image-to-ZXing end-to-end test.
 
-## Try it
+The current MVP accepts one file of up to **25 MiB**. Large-file generations
+and persistent resume are intentionally left for a later protocol version.
+
+## Quick local test
 
 ```bash
 npm install
+npm test
 npm run dev
 ```
 
-- On the **sending** device (a laptop is ideal): open
-  `https://localhost:5173/send/` and it starts streaming immediately. Max
-  screen brightness helps.
-- On the **receiving** device (a phone): open the `Network` URL Vite prints
-  (`https://<lan-ip>:5173/receive/`), accept the certificate warning once,
-  tap **Start camera**, and point it at the code.
-- A few seconds later: *Transfer Complete!* and the received image, verified
-  by hash.
+Vite serves HTTPS because phone browsers expose camera access only in a secure
+context. Open:
 
-**Why the dev server is https-only:** the receiver uses `getUserMedia`, and
-browsers remove that API entirely on insecure origins: a phone reaching
-your dev server over plain http has no camera, full stop (`localhost` is
-exempt, but your phone isn't localhost). That's a web platform rule, not a
-choice. The dev server therefore ships with a self-signed certificate
-(`@vitejs/plugin-basic-ssl`); the browser will warn on first visit. Tap
-"Show Details" then "visit this website" (iOS) or "Advanced" then "Proceed"
-(Android/desktop), and the page is still a secure context, so the camera
-works. The odd-looking `lvh.me` hosts Vite prints are a public convenience
-domain that resolves to 127.0.0.1 (same machine, nothing extra running).
+- sender: `https://localhost:5173/send/`
+- receiver: `https://<computer-lan-ip>:5173/receive/`
 
-Hold the phone steady, or better, prop it against something. Camera
-autofocus hunting from hand tremor is the #1 throughput killer.
+For this development-only same-LAN test, the phone must accept Vite's
+self-signed certificate once. Hold the phone steady and keep the whole QR code
+inside the camera preview.
 
-## How it works
+## Air-gapped computer to Internet phone
 
-**The one-way channel problem.** A screen-to-camera link has no back-channel:
-the receiver can't ask for retransmission, and it will inevitably miss frames
-(blur, refresh straddling, autofocus). Looping the frames and hoping is
-miserable: miss one frame and you wait a full cycle for it to come around.
+This is the intended deployment for an isolated sender computer:
 
-**Fountain codes fix this completely.** The sender never sends the file's
-blocks directly. Each frame is the XOR of a pseudorandom *subset* of blocks;
-the subset is derived deterministically from the frame's sequence number,
-with subset sizes drawn from a robust-soliton distribution ([Luby transform
-coding](https://en.wikipedia.org/wiki/Luby_transform_code)). The receiver
-collects **any** ~K·1.15 distinct frames, in any order, and peels the file
-out of them. Dropped frames cost a little time, never correctness. Sender
-and receiver frame rates don't need to match at all.
+1. On a build machine, create the offline sender extension:
 
-**Every frame is self-describing.** A 20-byte header carries the session id,
-sequence number, block count/size, file length, and a hash. There is no
-handshake: the receiver locks onto a stream mid-flight, and restarting the
-sender (new session id) automatically resets the receiver.
+   ```bash
+   npm run build:extension
+   ```
 
-**Decoding.** Safari has never shipped `BarcodeDetector` (WebKit bug 281848),
-so decoding is [zxing-cpp](https://github.com/zxing-cpp/zxing-cpp) compiled
-to WASM, running in workers fed by `requestVideoFrameCallback`. Busy workers
-mean dropped frames, which the fountain happily absorbs.
+2. Transfer the resulting `dist-extension/` directory to the isolated computer
+   using your organization's approved software deployment process.
+3. In Chrome or Edge, open the extensions management page, enable developer
+   mode, choose **Load unpacked**, and select `dist-extension/`.
+4. Clicking the extension icon opens a full sender tab. Choose or drag in a
+   file; the extension performs all encoding locally and has no host or network
+   permissions.
+5. Build the web receiver with `npm run build` and deploy the static `dist/`
+   directory to a trusted public HTTPS host.
+6. While online, open `https://your-host/receive/` once and wait for
+   **Offline receiver ready**. Optionally use the browser's **Add to Home
+   screen / Install app** action. The receiver can then reopen without an
+   Internet connection.
+7. On the phone, open the receiver, tap
+   **Start scan**, point the camera at the isolated computer, and tap
+   **Save file** after SHA-256 verification succeeds.
 
-## Hard-won details baked into this PoC
+The Internet connection only loads the receiver program. File payload bytes
+travel from the computer display to the phone camera.
 
-- **JS engines disagree about `Math.log`** (it's implementation-approximated).
-  Sender and receiver must build bit-identical soliton distributions, so
-  `fountain.ts` includes a deterministic log built from exactly-specified
-  IEEE-754 ops. V8 vs JavaScriptCore desync is a silent, total failure mode.
-- **iOS lies about camera frame rate.** `frameRate: {ideal: 60}` silently
-  delivers 30; you must demand `{exact: 60}` (works at 1280-wide capture)
-  and fall back. Always read back `getSettings()`.
-- **`requestVideoFrameCallback` chains outlive their stream** and resume on
-  the next one; without a generation counter, every stop/start leaks a
-  zombie capture loop.
-- **Progress bars must track frames collected, not blocks solved.** LT
-  peeling back-loads its solve cascade: block-count progress looks stalled
-  for most of the transfer, then teleports to 100%.
-- **QR error correction is set to the minimum (L).** In-frame ECC and the
-  fountain layer solve different problems (corruption vs erasure), but at
-  these frame sizes level L plus frame disposal is the better trade.
+Browser security does not allow an extension to silently read an arbitrary
+local file. The user must still choose or drag the file. Native OS file-manager
+integration would require a desktop helper or shell extension.
 
-## Tuning
+## Free hosting with GitHub Pages
 
-Both pages have a collapsed **Settings** panel. On the sender: payload size
-(512 KB or 2 MB), tx fps, bytes per frame, error-correction level, and
-display size. Changing anything restarts the stream, and the receiver resets
-automatically off the new session id. On the receiver: capture width,
-capture fps, and decode worker count, applied when the camera starts.
+The repository includes `.github/workflows/pages.yml`. On every push to
+`main`, GitHub Actions runs the protocol tests, builds `dist/`, verifies that
+the receiver PWA and ZXing WASM asset exist, and deploys the artifact to GitHub
+Pages. Pull requests run the same test and build job without deploying.
 
-| setting | default | notes |
-|---|---|---|
-| tx fps | 24 | each frame must own at least 2 refresh cycles of the display |
-| bytes / frame | 1465 (QR v27) | denser is faster if the receiver still decodes it; 2953 (v40) works phone-to-phone at close range |
+For a public fork named `decimen-optical-transfer`, enable **Settings → Pages →
+Build and deployment → GitHub Actions**. The resulting URLs are:
 
-The parent experiment's measured ceiling with this exact architecture plus
-denser frames, a 120 fps ProMotion sender, and stacked codes: ~128 KB/s
-handheld, ~186 KB/s propped.
+- site: `https://<account>.github.io/decimen-optical-transfer/`
+- phone receiver: `https://<account>.github.io/decimen-optical-transfer/receive/`
+- browser sender: `https://<account>.github.io/decimen-optical-transfer/send/`
 
-## Similar projects
+The Vite build uses relative asset paths, so the PWA, decoder worker, and WASM
+continue to work below GitHub Pages' repository subpath. Wait for **Offline
+receiver ready** during the first online visit before testing a disconnected
+restart.
 
-The concept here was arrived at independently. It turns out
-several people have had similar ideas, and their takes are all
-worth a look:
+## Security model
 
-- [mohankumarelec/airgapped-qr-code-transfer](https://github.com/mohankumarelec/airgapped-qr-code-transfer):
-  browser-based QR file transfer with compression and sequential chunking.
-  Discovered after publicly demoing this project; convergent evolution in
-  action.
-- [divan/txqr](https://github.com/divan/txqr) (2018): animated QR plus
-  fountain codes in Go, with two excellent write-ups on why fountain coding
-  beats sequential looping.
-- [sz3/libcimbar](https://github.com/sz3/libcimbar): goes past QR entirely
-  with a custom high-density color code purpose-built for this channel.
+- CRC32C rejects damaged or conflicting QR frames before fountain decoding.
+- SHA-256 covers the complete metadata-and-file container. The receiver does
+  not expose the save action unless this digest matches.
+- Filenames are normalized and stripped of path separators and unsafe control
+  characters.
+- Frame fields are bounded and cross-checked before the receiver allocates a
+  fountain decoder or output buffer.
+- The receiver locks to one immutable stream descriptor. Three consistent
+  frames from another stream reveal an explicit switch button; it never
+  changes transfers silently.
+
+A receiver page loaded from the Internet is executable code and can technically
+access the reconstructed file. For sensitive transfers, use a trusted,
+audited HTTPS deployment or a signed Android package with embedded assets. An
+optical data-export channel should also be approved under the security policy
+of the isolated environment.
+
+Protocol details are documented in [docs/protocol-v2.md](docs/protocol-v2.md).
+The planned Android wrapper is documented in
+[docs/android-integration.md](docs/android-integration.md). A Chinese
+deployment and physical acceptance checklist is available in
+[docs/deployment-acceptance.zh-CN.md](docs/deployment-acceptance.zh-CN.md).
+
+## How fountain transfer works
+
+The sender splits the encoded file container into `K` fixed-size source blocks.
+Each QR frame contains the XOR of a deterministic pseudorandom subset of those
+blocks. The receiver can recover the source from any sufficient set of distinct
+frames, so blurred or missed camera frames cost time rather than correctness.
+
+The robust-soliton parameters normally need approximately `K × 1.18` distinct
+frames. The sender can therefore run indefinitely without knowing which frames
+the phone received.
+
+The default 24 FPS / 1465-byte setting has a nominal ceiling around 27.6 KiB/s
+after protocol V2 overhead. Actual throughput depends on monitor refresh rate,
+camera focus, distance, QR size, and phone decode speed. Higher frame density or
+60 FPS should only be used after testing the actual screen/camera pair.
+
+## Commands
+
+```bash
+npm run dev              # HTTPS development server
+npm test                 # protocol/container/fountain tests
+npm run build            # static web sender + receiver in dist/
+npm run build:extension  # offline MV3 sender in dist-extension/
+```
+
+## Project layout
+
+```text
+send/                 browser and extension sender UI
+receive/              camera receiver and ZXing WASM worker
+static/receive/       PWA manifest, icon, and fixed-scope service worker
+shared/protocol.ts    V2 frame validation, CRC32C, stream identity
+shared/container.ts   metadata/file container and SHA-256 helpers
+shared/fountain.ts    deterministic LT encoder and peeling decoder
+extension/            Manifest V3 package metadata and service worker
+tests/                protocol simulations and real QR/ZXing round trip
+```
 
 Built with [node-qrcode](https://github.com/soldair/node-qrcode) and
-[zxing-wasm](https://github.com/Sec-ant/zxing-wasm).
-
-## License
-
-MIT
+[zxing-wasm](https://github.com/Sec-ant/zxing-wasm). MIT licensed.

@@ -1,4 +1,6 @@
 node_modules/
 dist/
+dist-extension/
+.test-dist/
 *.local
 .DS_Store

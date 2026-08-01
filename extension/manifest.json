@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "Decimen Optical Transfer",
+  "version": "0.2.0",
+  "description": "Turn a local file into an offline fountain-coded animated QR stream.",
+  "action": {
+    "default_title": "Send a file as dynamic QR codes"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "permissions": [],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; connect-src 'none'"
+  }
+}

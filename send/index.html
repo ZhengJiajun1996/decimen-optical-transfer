@@ -1,24 +1,24 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Optical Transfer — send</title>
+    <title>Decimen Optical Transfer — Send</title>
     <link rel="stylesheet" href="../shared/style.css" />
   </head>
   <body>
-    <h1>DECIMEN <small>— Fountain QR File Transfer</small></h1>
-    <div class="hint" id="specs">loading payload…</div>
+    <h1>DECIMEN <small>— 通过光发送文件 / Send a file as light</small></h1>
+    <div class="file-picker" id="drop-zone">
+      <div>拖放一个文件到这里 / Drop one file here</div>
+      <div class="hint">或从电脑选择；文件不会上传 / Select locally — nothing is uploaded</div>
+      <button id="choose-file" type="button">选择文件 / Choose file</button>
+      <input id="file-input" type="file" hidden />
+      <div class="hint">最大文件大小 / Maximum file size: 25 MiB</div>
+    </div>
+    <div class="hint" id="specs">选择文件以开始 / Choose a file to begin.</div>
     <details class="settings">
-      <summary>Settings</summary>
+      <summary>传输设置 / Transfer settings</summary>
       <div class="row">
-        <label>
-          payload
-          <select id="cfg-payload">
-            <option value="../success.png" selected>512 KB image</option>
-            <option value="../success-2mb.png">2 MB image</option>
-          </select>
-        </label>
         <label>
           tx fps
           <select id="cfg-fps">
@@ -55,16 +55,15 @@
           <input id="cfg-size" type="range" min="300" max="1200" step="50" value="900" />
         </label>
       </div>
-      <div class="hint" style="text-align: left; padding-top: 8px">
-        Changes restart the stream — the receiver resets automatically (new
-        session id in the frame headers; that's the fountain protocol's gift).
+      <div class="hint settings-note">
+        修改设置会创建一条新传输；手机端可在连续识别后选择切换。 / Changing a setting
+        creates a new transfer; the receiver can offer a controlled switch.
       </div>
     </details>
-    <div class="stage"><canvas id="qr" width="16" height="16"></canvas></div>
-    <div class="hint">
-      Max screen brightness helps. The stream loops forever — stop when the
-      receiver says done.
+    <div class="stage" id="stage" style="display: none">
+      <canvas id="qr" width="16" height="16"></canvas>
     </div>
+    <div class="hint">最大化本页并保持二维码完整可见，直到手机确认完成。 / Maximize this page and keep the QR fully visible.</div>
     <script type="module" src="./main.ts"></script>
   </body>
 </html>

@@ -1,0 +1,18 @@
+{
+  "name": "Decimen Optical Receiver",
+  "short_name": "Decimen RX",
+  "description": "Receive fountain-coded files from animated QR codes without a network data path.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#121009",
+  "theme_color": "#121009",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
